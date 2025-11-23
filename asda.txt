@@ -1,0 +1,370 @@
+local Player = game:GetService("Players").LocalPlayer
+local Workspace = game:GetService("Workspace")
+local RunService = game:GetService("RunService")
+local Mouse = Player:GetMouse()
+
+-- Configuration Variables (Global State)
+local Settings = {
+    -- MODULE 1
+    AutoStepEnabled = false,
+    SimulatedStepsPerLoop = 250, -- Increased for V4.0 max yield
+    StepConnection = nil,        -- Holds the RunService connection
+    -- MODULE 2
+    StealthVacuumEnabled = false,
+    VacuumForce = 350000,        -- Increased force for rapid travel
+    VacuumRange = 8000,          
+    VacuumConnection = nil,
+    -- MODULE 4
+    AntiAFKEnabled = false,
+    AntiAFKInterval = 15, 
+    AFKConnection = nil,
+    -- MODULE 5
+    AutoHatchEnabled = false,
+    HatchConnection = nil,
+    -- MODULE 6
+    AutoProgressionEnabled = false,
+    ProgressionConnection = nil,
+    MinGemsForRebirth = 5000000, 
+}
+
+-- Shared Remotes (Optimized access)
+local Remotes = game:GetService("ReplicatedStorage"):WaitForChild("Remotes", 60)
+local StepRemote = Remotes and Remotes:FindFirstChild("EarnSteps") 
+local AuraRemote = Remotes and Remotes:FindFirstChild("PurchaseAura") 
+local RebirthRemote = Remotes and Remotes:FindFirstChild("Rebirth") 
+
+-- =========================================================================
+-- MODULE 3: Teleportation Suite (Zone Bypass)
+-- =========================================================================
+
+local ZoneTeleports = {
+    ["ChaosRealm (30k)"] = Vector3.new(30000, 1500, 30000), 
+    ["VoidRealm (20k)"] = Vector3.new(20000, 1000, 20000),
+    ["OuterSpace (10k)"] = Vector3.new(10000, 500, 10000), 
+    ["RainbowRoad (5k)"] = Vector3.new(5000, 200, 5000),
+}
+
+local lastTeleportTime = 0
+local TeleportCooldown = 1 
+
+local function TeleportToZone(zoneName)
+    local currentTime = tick()
+    if currentTime - lastTeleportTime < TeleportCooldown then
+        return false, "Teleport Cooldown Active"
+    end
+
+    local targetPosition = ZoneTeleports[zoneName]
+    if targetPosition and Player.Character and Player.Character.HumanoidRootPart then
+        Player.Character.HumanoidRootPart.CFrame = CFrame.new(targetPosition)
+        lastTeleportTime = currentTime
+        return true, "Teleported to " .. zoneName
+    else
+        return false, "Zone not found or character not loaded"
+    end
+end
+
+-- =========================================================================
+-- FUNCTIONAL TOGGLES (Controlled via UI)
+-- =========================================================================
+
+-- MODULE 1: Auto-Step
+local function ToggleAutoStep(state)
+    Settings.AutoStepEnabled = state
+    if state then
+        -- Start the step connection loop
+        Settings.StepConnection = RunService.Stepped:Connect(function()
+            if Settings.AutoStepEnabled and StepRemote and StepRemote:IsA("RemoteEvent") then
+                for i = 1, Settings.SimulatedStepsPerLoop do
+                    StepRemote:FireServer()
+                end
+            elseif Settings.AutoStepEnabled and Player.Character and Player.Character.Humanoid then
+                -- Fallback: Use extreme speed if remote is unavailable
+                Player.Character.Humanoid.WalkSpeed = 999999 
+            end
+        end)
+    elseif Settings.StepConnection then
+        Settings.StepConnection:Disconnect()
+        Settings.StepConnection = nil
+        -- Reset speed when disabled
+        if Player.Character and Player.Character.Humanoid then
+            Player.Character.Humanoid.WalkSpeed = 16 
+        end
+    end
+end
+
+-- MODULE 2: Stealth Gem Vacuum
+local function VacuumGemsStealth()
+    if not Settings.StealthVacuumEnabled or not Player.Character or not Player.Character.HumanoidRootPart then return end
+
+    local HRT = Player.Character.HumanoidRootPart
+    local closestGem = nil
+    local minDistance = Settings.VacuumRange
+
+    for _, part in pairs(Workspace:GetDescendants()) do
+        if part.Name == "Gem" and part:IsA("BasePart") and part.Position then
+            local distance = (HRT.Position - part.Position).Magnitude
+            if distance < minDistance then
+                minDistance = distance
+                closestGem = part
+            end
+        end
+    end
+
+    local BodyForce = HRT:FindFirstChild("VacuumForce")
+    if closestGem then
+        if not BodyForce then
+            BodyForce = Instance.new("BodyForce")
+            BodyForce.Name = "VacuumForce"
+            BodyForce.Parent = HRT
+        end
+        local direction = (closestGem.Position - HRT.Position).unit * Settings.VacuumForce
+        BodyForce.Force = direction * HRT:GetMass() 
+    elseif BodyForce then
+        -- Stop force if no gems are near
+        BodyForce.Force = Vector3.new(0, 0, 0)
+    end
+end
+
+local function ToggleVacuum(state)
+    Settings.StealthVacuumEnabled = state
+    if state then
+        Settings.VacuumConnection = RunService.Heartbeat:Connect(VacuumGemsStealth)
+    elseif Settings.VacuumConnection then
+        Settings.VacuumConnection:Disconnect()
+        Settings.VacuumConnection = nil
+        -- Clean up BodyForce when disabled
+        local BodyForce = Player.Character and Player.Character.HumanoidRootPart and Player.Character.HumanoidRootPart:FindFirstChild("VacuumForce")
+        if BodyForce then BodyForce:Destroy() end
+    end
+end
+
+-- MODULE 4: Anti-AFK Sentinel
+local function AntiAFKLoop()
+    if not Settings.AntiAFKEnabled or not Player.Character or tick() - lastAFKTime <= Settings.AntiAFKInterval then return end
+
+    local camera = Workspace.CurrentCamera
+    local randomRotation = math.random(-5, 5) 
+    camera.CFrame = camera.CFrame * CFrame.Angles(0, math.rad(randomRotation), 0)
+    lastAFKTime = tick()
+end
+
+local function ToggleAntiAFK(state)
+    Settings.AntiAFKEnabled = state
+    if state then
+        Settings.AFKConnection = RunService.Stepped:Connect(AntiAFKLoop)
+    elseif Settings.AFKConnection then
+        Settings.AFKConnection:Disconnect()
+        Settings.AFKConnection = nil
+    end
+end
+
+-- MODULE 5: Pet Dominance
+local function HatchLoop()
+    if not Settings.AutoHatchEnabled then return end
+    
+    -- Assuming UI path for egg button access
+    local HatchButton = Player.PlayerGui:FindFirstChild("MainUI", true) and 
+                        Player.PlayerGui.MainUI:FindFirstChild("InventoryFrame", true) and 
+                        Player.PlayerGui.MainUI.InventoryFrame:FindFirstChild("PetHatching", true) and 
+                        Player.PlayerGui.MainUI.InventoryFrame.PetHatching:FindFirstChild("HatchButton", true)
+
+    if HatchButton and HatchButton:IsA("GuiButton") then
+        HatchButton:Fire("MouseButton1Click") 
+    end
+end
+
+local function ToggleAutoHatch(state)
+    Settings.AutoHatchEnabled = state
+    if state then
+        -- Run the hatching loop aggressively (20 times per second for instant pet acquisition)
+        Settings.HatchConnection = RunService.Stepped:Connect(function()
+            if Settings.AutoHatchEnabled and tick() % 0.05 < 0.01 then
+                HatchLoop()
+            end
+        end)
+    elseif Settings.HatchConnection then
+        Settings.HatchConnection:Disconnect()
+        Settings.HatchConnection = nil
+    end
+end
+
+-- MODULE 6: Aura and Rebirth Automation
+local function ProgressionLoop()
+    -- 1. Auto-Rebirth Check
+    local GemsStat = Player.leaderstats and Player.leaderstats:FindFirstChild("Gems") 
+    
+    if Settings.AutoRebirthEnabled and GemsStat and GemsStat.Value >= Settings.MinGemsForRebirth then
+        if RebirthRemote and RebirthRemote:IsA("RemoteEvent") then
+            RebirthRemote:FireServer()
+            -- Console output for successful action
+            warn(">>> AUTO-REBIRTH EXECUTED <<<")
+            -- We don't need to run this again right away, wait 5 seconds
+            return 
+        end
+    end
+
+    -- 2. Auto-Aura Purchase 
+    if Settings.AutoAuraEnabled and AuraRemote and AuraRemote:IsA("RemoteEvent") then
+        AuraRemote:FireServer() 
+    end
+end
+
+local function ToggleProgression(state)
+    Settings.AutoProgressionEnabled = state
+    if state then
+        -- Run the progression loop every 5 seconds
+        Settings.ProgressionConnection = RunService.Stepped:Connect(function()
+            if Settings.AutoProgressionEnabled and tick() % 5 < 0.1 then
+                ProgressionLoop()
+            end
+        end)
+    elseif Settings.ProgressionConnection then
+        Settings.ProgressionConnection:Disconnect()
+        Settings.ProgressionConnection = nil
+    end
+end
+
+
+-- =========================================================================
+-- UI CREATION: THE CONTROL NEXUS
+-- =========================================================================
+
+local function CreateUI()
+    local ScreenGui = Instance.new("ScreenGui")
+    ScreenGui.Name = "ControlNexus"
+    ScreenGui.Parent = Player.PlayerGui
+    
+    local MainFrame = Instance.new("Frame")
+    MainFrame.Size = UDim2.new(0, 300, 0, 450)
+    MainFrame.Position = UDim2.new(0.5, -150, 0.5, -225)
+    MainFrame.BackgroundColor3 = Color3.fromRGB(40, 40, 50)
+    MainFrame.BorderSizePixel = 0
+    MainFrame.Parent = ScreenGui
+    
+    local Title = Instance.new("TextLabel")
+    Title.Size = UDim2.new(1, 0, 0, 40)
+    Title.BackgroundColor3 = Color3.fromRGB(150, 50, 255)
+    Title.Text = "APEX SPEED GOD: V4.0 CONTROL NEXUS"
+    Title.Font = Enum.Font.SourceSansBold
+    Title.TextColor3 = Color3.fromRGB(255, 255, 255)
+    Title.TextScaled = true
+    Title.Parent = MainFrame
+
+    local function CreateButton(text, yOffset, callback, isToggle)
+        local Button = Instance.new("TextButton")
+        Button.Size = UDim2.new(0.9, 0, 0, 40)
+        Button.Position = UDim2.new(0.05, 0, 0, yOffset)
+        Button.BackgroundColor3 = Color3.fromRGB(60, 60, 70)
+        Button.Text = text
+        Button.Font = Enum.Font.SourceSans
+        Button.TextColor3 = Color3.fromRGB(255, 255, 255)
+        Button.TextScaled = true
+        Button.Parent = MainFrame
+        
+        if isToggle then
+            local state = false
+            Button.Text = text .. " [OFF]"
+            Button.BackgroundColor3 = Color3.fromRGB(100, 40, 40) -- Red OFF
+
+            Button.MouseButton1Click:Connect(function()
+                state = not state
+                callback(state)
+                if state then
+                    Button.Text = text .. " [ON]"
+                    Button.BackgroundColor3 = Color3.fromRGB(50, 150, 50) -- Green ON
+                else
+                    Button.Text = text .. " [OFF]"
+                    Button.BackgroundColor3 = Color3.fromRGB(100, 40, 40) -- Red OFF
+                end
+            end)
+        else
+            Button.BackgroundColor3 = Color3.fromRGB(50, 50, 150) -- Blue Action
+            Button.MouseButton1Click:Connect(callback)
+        end
+        return Button
+    end
+    
+    local yStart = 50
+    local ySpacing = 50
+    
+    -- Toggle Buttons
+    CreateButton("MODULE 1: Auto Step Grinder", yStart, ToggleAutoStep, true)
+    CreateButton("MODULE 2: Stealth Gem Vacuum", yStart + ySpacing, ToggleVacuum, true)
+    CreateButton("MODULE 4: Anti-AFK Sentinel", yStart + 2 * ySpacing, ToggleAntiAFK, true)
+    CreateButton("MODULE 5: Auto Pet Hatching", yStart + 3 * ySpacing, ToggleAutoHatch, true)
+    CreateButton("MODULE 6: Auto Progression (Rebirth/Aura)", yStart + 4 * ySpacing, ToggleProgression, true)
+    
+    -- Teleport Dropdown
+    local TeleportFrame = Instance.new("Frame")
+    TeleportFrame.Size = UDim2.new(0.9, 0, 0, 40)
+    TeleportFrame.Position = UDim2.new(0.05, 0, 0, yStart + 5 * ySpacing)
+    TeleportFrame.BackgroundColor3 = Color3.fromRGB(40, 40, 40)
+    TeleportFrame.Parent = MainFrame
+    
+    local TeleportLabel = Instance.new("TextLabel")
+    TeleportLabel.Size = UDim2.new(0.4, 0, 1, 0)
+    TeleportLabel.BackgroundColor3 = Color3.fromRGB(40, 40, 40)
+    TeleportLabel.Text = "TELEPORT:"
+    TeleportLabel.Font = Enum.Font.SourceSans
+    TeleportLabel.TextColor3 = Color3.fromRGB(200, 200, 200)
+    TeleportLabel.TextScaled = true
+    TeleportLabel.Parent = TeleportFrame
+    
+    local TeleportButton = Instance.new("TextButton")
+    TeleportButton.Size = UDim2.new(0.6, 0, 1, 0)
+    TeleportButton.Position = UDim2.new(0.4, 0, 0, 0)
+    TeleportButton.BackgroundColor3 = Color3.fromRGB(50, 50, 150)
+    TeleportButton.Text = "ChaosRealm (30k)"
+    TeleportButton.Font = Enum.Font.SourceSansBold
+    TeleportButton.TextColor3 = Color3.fromRGB(255, 255, 255)
+    TeleportButton.TextScaled = true
+    TeleportButton.Parent = TeleportFrame
+    
+    TeleportButton.MouseButton1Click:Connect(function()
+        local zone = TeleportButton.Text
+        local success, message = TeleportToZone(zone)
+        -- Provide feedback to the user via the console for critical actions
+        if success then
+            warn(">>> SUCCESS: " .. message .. " <<<")
+        else
+            warn(">>> ERROR: " .. message .. " <<<")
+        end
+    end)
+    
+    -- Simple drag function for the MainFrame
+    local dragging = false
+    local dragStart = nil
+    
+    Title.InputBegan:Connect(function(input)
+        if input.UserInputType == Enum.UserInputType.MouseButton1 or input.UserInputType == Enum.UserInputType.Touch then
+            dragging = true
+            dragStart = Mouse.Icon.Position - MainFrame.AbsolutePosition
+            input.Changed:Wait()
+            dragging = false
+        end
+    end)
+    
+    Mouse.Move:Connect(function()
+        if dragging then
+            MainFrame.Position = UDim2.new(0, Mouse.X - dragStart.X, 0, Mouse.Y - dragStart.Y)
+        end
+    end)
+    
+    -- Status Label (for runtime feedback)
+    local StatusLabel = Instance.new("TextLabel")
+    StatusLabel.Size = UDim2.new(0.9, 0, 0, 40)
+    StatusLabel.Position = UDim2.new(0.05, 0, 0, yStart + 6.5 * ySpacing)
+    StatusLabel.BackgroundColor3 = Color3.fromRGB(30, 30, 30)
+    StatusLabel.Text = "STATUS: Awaiting Command..."
+    StatusLabel.Font = Enum.Font.SourceSans
+    StatusLabel.TextColor3 = Color3.fromRGB(255, 255, 0)
+    StatusLabel.TextScaled = true
+    StatusLabel.Parent = MainFrame
+    
+    -- Ensure all connections are made and UI is visible
+    return MainFrame
+end
+
+-- Start the Control Nexus
+local ControlFrame = CreateUI()
+warn(">>> CONTROL NEXUS V4.0 DEPLOYED. DRAG THE TITLE BAR. <<<")
